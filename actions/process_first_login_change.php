@@ -1,38 +1,32 @@
 <?php
 // actions/process_first_login_change.php
-session_start(); // OBLIGATOIREMENT EN PREMIER
+session_start();
 require_once '../config/db.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SESSION['first_login_user_id'])) {
-    
-    $user_id = $_SESSION['first_login_user_id'];
-    $new_password_hash = isset($_POST['new_password_hash']) ? $_POST['new_password_hash'] : '';
+$current_lang = isset($_SESSION['lang']) ? $_SESSION['lang'] : 'fr';
 
-    if (empty($new_password_hash) || strlen($new_password_hash) !== 128) {
-        die("Erreur : Le mot de passe haché transmis est invalide.");
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $password_hash = isset($_POST['password_hash']) ? strtolower(trim($_POST['password_hash'])) : '';
+    $user_id = isset($_SESSION['first_login_user_id']) ? $_SESSION['first_login_user_id'] : null;
+
+    if (!$user_id || empty($password_hash)) {
+        header("Location: ../login.php?lang=" . $current_lang);
+        exit();
     }
 
     try {
-        $stmt = $pdo->prepare("UPDATE users SET password_hash = ?, is_first_login = 0 WHERE id = ?");
-        $stmt->execute([$new_password_hash, $user_id]);
+        // Mise à jour du mot de passe haché (is_first_login reste à 1 pour le moment car le 2FA n'est pas encore validé)
+        $stmt = $pdo->prepare("UPDATE users SET password_hash = ? WHERE id = ?");
+        $stmt->execute([$password_hash, $user_id]);
 
-        // On bascule l'ID de session vers l'étape suivante (2FA)
-        $_SESSION['setup_2fa_user_id'] = $user_id;
-        
-        // On supprime proprement l'ancienne variable temporaire
-        unset($_SESSION['first_login_user_id']);
-
-        // Redirection
-        echo "<script>
-                alert('Mot de passe enregistré ! Configuration du 2FA.');
-                window.location.href='../setup_2fa.php';
-              </script>";
+        // Redirection vers l'étape suivante : la configuration du QR Code 2FA
+        header("Location: ../setup_2fa.php?lang=" . $current_lang);
         exit();
 
     } catch (PDOException $e) {
-        die("Erreur : " . $e->getMessage());
+        die("Erreur lors de la mise à jour : " . $e->getMessage());
     }
 } else {
-    header('Location: ../login.php');
+    header("Location: ../login.php?lang=" . $current_lang);
     exit();
 }

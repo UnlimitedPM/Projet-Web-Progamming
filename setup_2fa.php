@@ -2,77 +2,111 @@
 // setup_2fa.php
 session_start();
 require_once 'config/db.php';
-require_once 'libs/GoogleAuthenticator.php';
+require_once 'config/lang.php';
 
-// SÉCURITÉ ASSOUPLIE POUR LE DÉVELOPPEMENT
-if (!isset($_SESSION['setup_2fa_user_id'])) {
-    // Si la session est perdue, on récupère automatiquement le dernier utilisateur inscrit en BDD pour le test
-    $backup_stmt = $pdo->query("SELECT id FROM users ORDER BY id DESC LIMIT 1");
-    $backup_user = $backup_stmt->fetch();
-    
-    if ($backup_user) {
-        $user_id = $backup_user['id'];
-    } else {
-        // Si vraiment la BDD est vide, on redirige
-        header('Location: login.php');
-        exit();
-    }
-} else {
-    $user_id = $_SESSION['setup_2fa_user_id'];
+$current_lang = isset($_SESSION['lang']) ? $_SESSION['lang'] : 'fr';
+
+// Récupération souple de l'ID utilisateur
+$user_id = null;
+if (isset($_SESSION['first_login_user_id'])) { $user_id = $_SESSION['first_login_user_id']; }
+elseif (isset($_SESSION['temp_user_id'])) { $user_id = $_SESSION['temp_user_id']; }
+elseif (isset($_SESSION['user_id'])) { $user_id = $_SESSION['user_id']; }
+
+if (!$user_id) {
+    header('Location: login.php?lang=' . $current_lang);
+    exit();
 }
 
-// Récupération des informations de l'utilisateur
-$stmt = $pdo->prepare("SELECT email, two_fa_secret FROM users WHERE id = ?");
+$_SESSION['first_login_user_id'] = $user_id;
+
+// Récupération de l'email
+$email = 'WebshopUser';
+$stmt = $pdo->prepare("SELECT email FROM users WHERE id = ?");
 $stmt->execute([$user_id]);
 $user = $stmt->fetch();
+if ($user) { $email = $user['email']; }
 
+// Génération du Secret TOTP via ta bibliothèque d'origine
+require_once 'libs/GoogleAuthenticator.php';
 $ga = new GoogleAuthenticator();
-$qrCodeUrl = $ga->getQRText($user['email'], $user['two_fa_secret'], 'MonWebshop');
-$qrImageUrl = "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=" . urlencode($qrCodeUrl);
+
+if (!isset($_SESSION['temp_2fa_secret'])) {
+    $_SESSION['temp_2fa_secret'] = $ga->createSecret();
+}
+$secret = $_SESSION['temp_2fa_secret'];
+
+// ⚡ LA SOLUTION ICI : On génère l'URL avec QuickChart (Google Charts étant obsolète)
+$qrCodeUrl = "https://quickchart.io/chart?cht=qr&chs=200x200&chl=" . urlencode("otpauth://totp/Webshop:" . $email . "?secret=" . $secret . "&issuer=Webshop");
 ?>
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="<?= $current_lang ?>">
 <head>
     <meta charset="UTF-8">
-    <title>Configuration de la sécurité 2FA - Webshop</title>
+    <title><?= __('2fa_setup_title') ?> - Webshop</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
 </head>
 <body class="bg-light">
 
 <div class="container my-5">
+    
+    <div class="row justify-content-center mb-3">
+        <div class="col-md-6 text-end">
+            <div class="dropdown">
+                <a class="btn btn-sm btn-secondary dropdown-toggle text-uppercase" href="#" id="langMenu" data-bs-toggle="dropdown">
+                    <i class="fas fa-globe me-1"></i> <?= $current_lang ?>
+                </a>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    <li><a class="dropdown-item" href="?lang=fr">🇫🇷 Français</a></li>
+                    <li><a class="dropdown-item" href="?lang=en">🇬🇧 English</a></li>
+                    <li><a class="dropdown-item" href="?lang=de">🇩🇪 Deutsch</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
     <div class="row justify-content-center">
         <div class="col-md-6">
-            <div class="card shadow border-danger">
-                <div class="card-header bg-danger text-white text-center">
-                    <h3><i class="fas fa-shield-alt"></i> Activation de la Double Authentification (2FA)</h3>
+            <div class="card shadow border-0 rounded-3">
+                <div class="card-header bg-dark text-white text-center py-3">
+                    <h4 class="mb-0"><i class="fas fa-shield-alt text-warning me-2"></i> <?= __('2fa_setup_title') ?></h4>
                 </div>
-                <div class="card-body p-4 text-center">
-                    
-                    [cite_start]<p class="text-muted">Pour sécuriser votre compte, scannez le QR Code ci-dessous avec votre application de sécurité (Google Authenticator, Microsoft Authenticator, etc.)[cite: 24].</p>
-                    
-                    <div class="my-4 p-3 bg-white d-inline-block rounded shadow-sm">
-                        <img src="<?= $qrImageUrl ?>" alt="QR Code 2FA">
-                    </div>
+                <div class="card-body p-4">
 
-                    <div class="alert alert-secondary text-start" role="alert">
-                        <i class="fas fa-info-circle"></i> <strong>Configuration manuelle :</strong><br>
-                        Si vous ne pouvez pas scanner le code, entrez cette clé secrète dans votre application :<br>
-                        <code class="fw-bold text-dark fs-5"><?= $user['two_fa_secret'] ?></code>
-                    </div>
-
-                    <div class="alert alert-warning" role="alert">
-                        <i class="fas fa-exclamation-triangle"></i> <strong>Attention :</strong> Ce code ne sera affiché **qu'une seule fois**. [cite_start]Notez-le bien avant de continuer[cite: 24].
-                    </div>
-
-                    <form action="actions/process_setup_2fa.php" method="POST" class="mt-4">
-                        <div class="mb-3 text-start">
-                            <label for="verify_code" class="form-label fw-bold">Entrez le code à 6 chiffres affiché par votre application pour valider :</label>
-                            <input type="text" class="form-control form-control-lg text-center" id="verify_code" name="verify_code" placeholder="000000" maxlength="6" required>
+                    <?php if (isset($_GET['error']) && $_GET['error'] === 'invalid_code'): ?>
+                        <div class="alert alert-danger fw-bold text-center">
+                            <?= __('error_2fa_code') ?>
                         </div>
-                        <button type="submit" class="btn btn-danger btn-lg w-100">
-                            <i class="fas fa-check-circle"></i> Valider et terminer l'installation
-                        </button>
+                    <?php endif; ?>
+
+                    <div class="mb-4">
+                        <p class="text-dark small mb-2"><i class="fas fa-download text-muted me-2"></i> <?= __('2fa_step1') ?></p>
+                        <p class="text-dark small mb-3"><i class="fas fa-qrcode text-muted me-2"></i> <?= __('2fa_step2') ?></p>
+                    </div>
+
+                    <?php if (!empty($qrCodeUrl)): ?>
+                        <div class="text-center bg-white border p-3 rounded mb-4 shadow-sm" style="max-width: 230px; margin: 0 auto;">
+                            <img src="<?= $qrCodeUrl ?>" alt="2FA QR Code" class="img-fluid">
+                        </div>
+                    <?php endif; ?>
+
+                    <hr class="text-muted">
+
+                    <form action="actions/process_setup_2fa.php" method="POST" class="mt-3">
+                        <div class="mb-4">
+                            <label for="twofa_verify_code" class="form-label fw-bold small text-muted">
+                                <i class="fas fa-key text-warning me-1"></i> <?= __('2fa_step3') ?>
+                            </label>
+                            <input type="text" class="form-control form-control-lg text-center fw-bold fs-4" 
+                                   id="twofa_verify_code" name="twofa_verify_code" 
+                                   placeholder="<?= __('2fa_code_placeholder') ?>" maxlength="6" required autocomplete="off">
+                        </div>
+
+                        <div class="d-grid">
+                            <button type="submit" class="btn btn-dark btn-lg fw-bold shadow-sm">
+                                <i class="fas fa-lock-open text-warning me-1"></i> <?= __('btn_validate_security') ?>
+                            </button>
+                        </div>
                     </form>
 
                 </div>
@@ -80,5 +114,7 @@ $qrImageUrl = "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=" .
         </div>
     </div>
 </div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

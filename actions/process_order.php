@@ -3,7 +3,7 @@
 session_start();
 require_once '../config/db.php';
 
-// 1. VÉRIFICATION DE SÉCURITÉ : L'utilisateur doit être connecté (Exigence Étape 17.1)
+// 1. VÉRIFICATION DE SÉCURITÉ : L'utilisateur doit être connecté
 if (!isset($_SESSION['user_id'])) {
     echo "<script>alert('Vous devez être connecté pour passer une commande.'); window.location.href='../login.php';</script>";
     exit();
@@ -12,20 +12,22 @@ if (!isset($_SESSION['user_id'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_SESSION['cart'])) {
     
     $user_id = $_SESSION['user_id'];
-    $shipping_method = isset($_POST['shipping_method']) ? $_POST['shipping_method'] : 'DHL';
+    $shipping_method = isset($_POST['shipping_method']) ? $_POST['shipping_method'] : 'DHL Standard';
     $coupon_code = isset($_POST['coupon_code']) ? trim($_POST['coupon_code']) : '';
 
-    // Définition des coûts de livraison (Exigence Étape 13.2)
+    // Définition des coûts de livraison synchronisée avec checkout.php (MàJ)
     $dhl_base = 15.00;
     $shipping_rates = [
-        'DHL' => $dhl_base,
-        'DPD' => $dhl_base - 12.00,
-        'DHL Express' => $dhl_base + 21.00
+        'DHL Standard' => $dhl_base,
+        'DPD Eco'       => $dhl_base - 12.00, // Réduction de 12€ (Tarif : 3€)
+        'DHL Express'   => $dhl_base + 21.00  // Surcharge de +21€ (Tarif : 36€)
     ];
-    $shipping_cost = $shipping_rates[$shipping_method];
+    
+    // Sécurité de secours au cas où la clé n'existe pas
+    $shipping_cost = isset($shipping_rates[$shipping_method]) ? $shipping_rates[$shipping_method] : $dhl_base;
 
     try {
-        // Début d'une TRANSACTION SQL (Sécurité : si un produit bug, rien n'est enregistré)
+        // Début d'une TRANSACTION SQL
         $pdo->beginTransaction();
 
         // 2. CALCUL DU TOTAL ET RÉCUPÉRATION DES PRODUITS
@@ -43,7 +45,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_SESSION['cart'])) {
             $id = $product['id'];
             $qty_bought = $_SESSION['cart'][$id];
             
-            // Vérification de sécurité sur le stock disponible
+            // Vérification du stock disponible
             if ($product['quantity_stock'] < $qty_bought) {
                 throw new Exception("Désolé, le produit '" . $product['name'] . "' n'a pas assez de stock.");
             }
@@ -55,13 +57,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_SESSION['cart'])) {
             
             $subtotal_panier += $final_item_price;
 
-            // On garde les données pour l'insertion et l'e-mail de facture
             $products_data[] = [
                 'id' => $id,
                 'name' => $product['name'],
                 'qty' => $qty_bought,
                 'price_unit' => $price,
-                'final_price' => $final_item_price / $qty_bought // Prix unitaire après remise
+                'final_price' => $final_item_price / $qty_bought
             ];
         }
 
@@ -74,35 +75,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_SESSION['cart'])) {
         $total_amount = $subtotal_panier + $shipping_cost - $discount_coupon;
         if ($total_amount < 0) $total_amount = 0;
 
-        // 3. INSERTION DANS LA TABLE ORDERS (Exigence Étape 13)
+        // 3. INSERTION DANS LA TABLE ORDERS
         $stmt_order = $pdo->prepare("INSERT INTO orders (user_id, shipping_method, shipping_cost, total_amount) VALUES (?, ?, ?, ?)");
         $stmt_order->execute([$user_id, $shipping_method, $shipping_cost, $total_amount]);
         
-        // On récupère le numéro de commande unique généré par MySQL (Exigence Étape 13.1)
+        // Numéro de commande unique généré par MySQL
         $order_id = $pdo->lastInsertId();
 
-        // 4. INSERTION DES ARTICLES ET MISE À JOUR DU STOCK
+        // 4. INSERTION DES ARTICLES AND MISE À JUOR DU STOCK
         $stmt_item = $pdo->prepare("INSERT INTO order_items (order_id, product_id, quantity, price_at_purchase) VALUES (?, ?, ?, ?)");
         $stmt_update_stock = $pdo->prepare("UPDATE products SET quantity_stock = quantity_stock - ? WHERE id = ?");
 
         foreach ($products_data as $item) {
-            // Insertion du détail (Exigence Étape 7)
             $stmt_item->execute([$order_id, $item['id'], $item['qty'], $item['final_price']]);
-            
-            // Déduction du stock physique
             $stmt_update_stock->execute([$item['qty'], $item['id']]);
         }
 
-        // Si tout s'est bien passé, on valide la transaction en BDD
+        // Si tout s'est bien passé, on valide la transaction
         $pdo->commit();
 
-        // =========================================================================
-        // 5. CRÉATION DE L'E-MAIL DE FACTURE HTML PROFESSIONNEL (Exigence Étape 14 & Bonus)
-        // =========================================================================
+        // 5. CRÉATION DE L'E-MAIL DE FACTURE HTML
         $to_email = $_SESSION['user_email'];
-        $subject = "Facture de votre commande N°" . $order_id . " - Webshop";
-
-        // Construction du design HTML de l'e-mail
+        
         $email_html = "
         <div style='font-family: Arial, sans-serif; color: #333; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;'>
             <div style='background-color: #2f855a; color: white; padding: 15px; text-align: center; border-radius: 6px 6px 0 0;'>
@@ -156,28 +150,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_SESSION['cart'])) {
                     </div>
                 </div>
             </div>
-            <div style='text-align: center; font-size: 12px; color: #a0aec0; margin-top: 20px;'>
-                Ceci est une simulation de facture pour votre projet de programmation web.
-            </div>
         </div>";
 
-        // Sauvegarde locale du fichier HTML de la facture (très pratique pour montrer au prof sans configurer de SMTP)
         if (!is_dir('../mails_sent')) {
             mkdir('../mails_sent', 0777, true);
         }
         $filename = '../mails_sent/invoice_' . $order_id . '.html';
         file_put_contents($filename, $email_html);
 
-        // 6. VIDER LE PANIER APRÈS LE PAIEMENT SÉCURISÉ
+        // 6. VIDER LE PANIER APRÈS LE PAIEMENT
         unset($_SESSION['cart']);
 
-        // 7. REDIRECTION AUTOMATIQUE VERS LA PAGE DE REMERCIEMENT (Exigence Étape 13.5)
         $_SESSION['last_order_id'] = $order_id;
         header('Location: ../thankyou.php');
         exit();
 
     } catch (Exception $e) {
-        // En cas de problème de stock ou de BDD, on annule tout l'enregistrement
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
